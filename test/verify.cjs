@@ -244,12 +244,14 @@ async function freshnessTests() {
   const session = await isolated('freshness');
   session.context.setDefaultTimeout(5000);
   let asOf = '2026-11-10';
+  let fetchedAt = sample.fetched_at;
   let requests = 0;
   try {
     await session.context.route(url, route => {
       requests++;
       const payload = structuredClone(sample);
       payload.as_of_date = asOf;
+      payload.fetched_at = fetchedAt;
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload) });
     });
     const page = await session.context.newPage();
@@ -257,38 +259,65 @@ async function freshnessTests() {
     await page.goto(session.popup);
     await visible(page);
     const cases = [
-      ['weekday, same day', '2026-11-10T12:00:00Z', '2026-11-10', 'fresh'],
-      ['Saturday uses Friday', '2026-11-14T17:00:00Z', '2026-11-13', 'fresh'],
-      ['Sunday uses Friday', '2026-11-15T17:00:00Z', '2026-11-13', 'fresh'],
-      ['week-old weekday is labelled', '2026-11-17T12:00:00Z', '2026-11-10', 'Data as of 2026-11-10 (7 days old)'],
-      ['stale one day', '2026-11-11T12:00:00Z', '2026-11-10', 'Data as of 2026-11-10 (1 day old)'],
-      ['older than seven days', '2026-11-18T12:00:00Z', '2026-11-10', 'unavailable'],
-      ['future source date', '2026-11-10T12:00:00Z', '2026-11-11', 'unavailable'],
-      ['New York midnight before', '2026-11-11T04:59:00Z', '2026-11-10', 'fresh'],
-      ['New York midnight after', '2026-11-11T05:01:00Z', '2026-11-10', 'Data as of 2026-11-10 (1 day old)'],
-      ['spring clock change', '2026-03-09T03:30:00Z', '2026-03-06', 'fresh'],
-      ['autumn clock change', '2026-11-02T05:30:00Z', '2026-10-30', 'Data as of 2026-10-30 (3 days old)'],
-      ['holiday remains a weekday', '2026-12-25T17:00:00Z', '2026-12-24', 'Data as of 2026-12-24 (1 day old)']
+      ['weekday, later local refresh', '2026-11-10T12:00:00Z', '2026-11-10', sample.fetched_at, 'fresh'],
+      ['valid UTC publication timestamp', '2026-11-10T12:00:00Z', '2026-11-10', '2026-11-10T07:29:35Z', 'fresh'],
+      ['maximal real-world positive offset', '2026-11-09T20:30:00Z', '2026-11-10', '2026-11-10T10:00:00+14:00', 'publication'],
+      ['EST post-close publisher date', '2026-11-09T21:31:00Z', '2026-11-10', '2026-11-10T05:30:00+08:00', 'publication'],
+      ['EST before New York midnight', '2026-11-10T04:59:00Z', '2026-11-10', '2026-11-10T05:30:00+08:00', 'publication'],
+      ['EST after New York midnight', '2026-11-10T05:01:00Z', '2026-11-10', '2026-11-10T05:30:00+08:00', 'fresh'],
+      ['EDT post-close publisher date', '2026-06-01T21:31:00Z', '2026-06-02', '2026-06-02T05:30:00+08:00', 'publication'],
+      ['EDT before New York midnight', '2026-06-02T03:59:00Z', '2026-06-02', '2026-06-02T05:30:00+08:00', 'publication'],
+      ['EDT after New York midnight', '2026-06-02T04:01:00Z', '2026-06-02', '2026-06-02T05:30:00+08:00', 'fresh'],
+      ['Friday close, Saturday publisher date', '2026-11-13T21:31:00Z', '2026-11-14', '2026-11-14T05:30:00+08:00', 'publication'],
+      ['EDT Friday close, Saturday publisher date', '2026-06-05T21:31:00Z', '2026-06-06', '2026-06-06T05:30:00+08:00', 'publication'],
+      ['Saturday after New York midnight', '2026-11-14T05:01:00Z', '2026-11-14', '2026-11-14T05:30:00+08:00', 'publication'],
+      ['Saturday publication on Sunday', '2026-11-15T17:00:00Z', '2026-11-14', '2026-11-14T05:30:00+08:00', 'Data as of 2026-11-14 (1 day old)'],
+      ['Saturday publication on Monday', '2026-11-16T12:00:00Z', '2026-11-14', '2026-11-14T05:30:00+08:00', 'Data as of 2026-11-14 (2 days old)'],
+      ['Saturday uses Friday', '2026-11-14T17:00:00Z', '2026-11-13', '2026-11-13T05:30:00+08:00', 'fresh'],
+      ['Sunday uses Friday', '2026-11-15T17:00:00Z', '2026-11-13', '2026-11-13T05:30:00+08:00', 'fresh'],
+      ['Friday publication on Monday', '2026-11-16T12:00:00Z', '2026-11-13', '2026-11-13T05:30:00+08:00', 'Data as of 2026-11-13 (3 days old)'],
+      ['week-old weekday is labelled', '2026-11-17T12:00:00Z', '2026-11-10', sample.fetched_at, 'Data as of 2026-11-10 (7 days old)'],
+      ['seven-day-old Saturday is labelled', '2026-11-21T17:00:00Z', '2026-11-14', '2026-11-14T05:30:00+08:00', 'Data as of 2026-11-14 (7 days old)'],
+      ['eight-day-old Saturday is unavailable', '2026-11-22T17:00:00Z', '2026-11-14', '2026-11-14T05:30:00+08:00', 'unavailable'],
+      ['stale one day', '2026-11-11T12:00:00Z', '2026-11-10', sample.fetched_at, 'Data as of 2026-11-10 (1 day old)'],
+      ['older than seven days', '2026-11-18T12:00:00Z', '2026-11-10', sample.fetched_at, 'unavailable'],
+      ['future source timestamp', '2026-11-10T12:00:00Z', '2026-11-11', '2026-11-11T05:30:00+08:00', 'unavailable'],
+      ['source date later than publication date', '2026-11-10T12:00:00Z', '2026-11-11', sample.fetched_at, 'unavailable'],
+      ['source date too far before publication', '2026-11-10T12:00:00Z', '2026-11-08', sample.fetched_at, 'unavailable'],
+      ['future timestamp on same source date', '2026-11-10T12:00:00Z', '2026-11-10', '2026-11-10T20:00:01+08:00', 'unavailable'],
+      ['invalid publication calendar date', '2026-11-10T12:00:00Z', '2026-11-10', '2026-11-31T05:30:00+08:00', 'unavailable'],
+      ['invalid publication clock 24 hour', '2026-11-10T18:00:00Z', '2026-11-10', '2026-11-10T24:00:00+08:00', 'unavailable'],
+      ['invalid publication offset', '2026-11-10T12:00:00Z', '2026-11-10', '2026-11-10T09:00:00+15:00', 'unavailable'],
+      ['implausibly distant publication date', '2026-11-10T04:59:00Z', '2026-11-11', '2026-11-11T04:57:00+23:59', 'unavailable'],
+      ['source date before publication after local midnight', '2026-11-09T16:02:00Z', '2026-11-09', '2026-11-10T00:01:00+08:00', 'fresh'],
+      ['New York midnight before', '2026-11-11T04:59:00Z', '2026-11-10', sample.fetched_at, 'fresh'],
+      ['New York midnight after', '2026-11-11T05:01:00Z', '2026-11-10', sample.fetched_at, 'Data as of 2026-11-10 (1 day old)'],
+      ['spring clock change', '2026-03-09T03:30:00Z', '2026-03-06', '2026-03-06T05:30:00+08:00', 'fresh'],
+      ['autumn clock change', '2026-11-02T05:30:00Z', '2026-10-30', '2026-10-30T05:30:00+08:00', 'Data as of 2026-10-30 (3 days old)'],
+      ['holiday remains a weekday', '2026-12-25T17:00:00Z', '2026-12-24', '2026-12-24T05:30:00+08:00', 'Data as of 2026-12-24 (1 day old)']
     ];
     let failures = 0;
-    for (const [label, instant, date, expected] of cases) {
+    for (const [label, instant, date, fetched, expected] of cases) {
       try {
         await page.clock.setFixedTime(new Date(instant));
         await page.evaluate(() => chrome.storage.local.clear());
         asOf = date;
+        fetchedAt = fetched;
         const before = requests;
         await page.reload();
         await page.waitForFunction(() => !document.querySelector('#content').hidden ||
           document.querySelector('#status').textContent === 'Data unavailable — check quantorb.pro', null, { timeout: 15000 });
         assert.equal(requests, before + 1);
         if (expected === 'unavailable') {
+          assert.equal(await page.locator('#content').isVisible(), false, `${label}: invalid publication must fail`);
           await unavailable(page);
         } else {
+          assert.equal(await page.locator('#content').isVisible(), true, `${label}: valid publication should render`);
           await visible(page);
           const labelText = await page.locator('#as-of').innerText();
-          assert.match(labelText, new RegExp(date));
-          if (expected === 'fresh') assert.doesNotMatch(labelText, /days? old/i);
-          else assert.equal(labelText, expected);
+          const prefix = expected === 'fresh' || expected === 'publication' ? `As of: ${date}` : expected;
+          assert.equal(labelText, `${prefix} (publication date; market freshness unverified)`);
+          assert.equal(await page.locator('#fetched-at').innerText(), `Fetched: ${fetched}`);
         }
         console.log(`PASS freshness: ${label}`);
       } catch (error) {
@@ -297,10 +326,55 @@ async function freshnessTests() {
       }
     }
     try {
+      await page.setViewportSize({ width: 520, height: 600 });
+      await page.clock.setFixedTime(new Date('2026-11-24T12:00:00Z'));
+      asOf = '2026-11-17';
+      fetchedAt = '2026-11-17T05:30:00+08:00';
+      await page.evaluate(() => chrome.storage.local.clear());
+      await page.reload();
+      await page.waitForFunction(() => !document.querySelector('#content').hidden ||
+        document.querySelector('#status').textContent === 'Data unavailable — check quantorb.pro', null, { timeout: 15000 });
+      await visible(page);
+      const layout = await page.evaluate(() => {
+        const footer = document.querySelector('footer').getBoundingClientRect();
+        const disclosure = document.querySelector('#as-of').getBoundingClientRect();
+        const main = document.querySelector('main').getBoundingClientRect();
+        const fetched = document.querySelector('#fetched-at').getBoundingClientRect();
+        return { footerBottom: footer.bottom, disclosureRight: disclosure.right, mainBottom: main.bottom, fetchedBottom: fetched.bottom };
+      });
+      assert.ok(layout.footerBottom <= 600 && layout.disclosureRight <= 520 && layout.fetchedBottom <= layout.mainBottom, JSON.stringify(layout));
+      assert.equal(await page.locator('#as-of').innerText(), 'Data as of 2026-11-17 (7 days old) (publication date; market freshness unverified)');
+      console.log('PASS layout: full seven-day disclosure, timestamp and disclaimer visible at 520x600');
+    } catch (error) {
+      failures++;
+      console.error(`FAIL layout: publication disclosure: ${error.message}`);
+    }
+    try {
+      const snapshot = structuredClone(sample);
+      snapshot.as_of_date = '2026-11-10';
+      snapshot.fetched_at = '2026-11-10T05:30:00+08:00';
+      const now = Date.parse('2026-11-09T21:31:00Z');
+      await page.clock.setFixedTime(now);
+      await page.evaluate(({ snapshot, timestamp }) => chrome.storage.local.set({ sectorPulse: { cachedAt: timestamp, snapshot } }),
+        { snapshot, timestamp: now });
+      const before = requests;
+      await page.reload();
+      await page.waitForFunction(() => !document.querySelector('#content').hidden ||
+        document.querySelector('#status').textContent === 'Data unavailable — check quantorb.pro', null, { timeout: 15000 });
+      assert.equal(requests, before, 'valid publication cache must not refetch');
+      await visible(page);
+      assert.equal(await page.locator('#as-of').innerText(), 'As of: 2026-11-10 (publication date; market freshness unverified)');
+      console.log('PASS freshness: post-close publication survives fresh cache revalidation');
+    } catch (error) {
+      failures++;
+      console.error(`FAIL freshness: post-close publication cache: ${error.message}`);
+    }
+    try {
       const stale = structuredClone(sample);
       stale.as_of_date = '2026-11-10';
       stale.sectors[1].mfi = 99.99;
       asOf = '2026-11-18';
+      fetchedAt = '2026-11-18T05:30:00+08:00';
       const now = Date.parse('2026-11-18T12:00:00Z');
       await page.clock.setFixedTime(now);
       await page.evaluate(({ snapshot, timestamp }) => chrome.storage.local.set({ sectorPulse: { cachedAt: timestamp, snapshot } }),

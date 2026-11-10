@@ -14,7 +14,7 @@ const byId = id => document.getElementById(id);
 const validDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
   !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 
-function freshness(date) {
+function freshness(date, fetchedAt) {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit'
   }).formatToParts(Date.now());
@@ -23,11 +23,21 @@ function freshness(date) {
   const source = Date.parse(`${date}T00:00:00Z`);
   const dayMs = 24 * 60 * 60 * 1000;
   const age = (today - source) / dayMs;
+  const publicationDate = Date.parse(`${fetchedAt.slice(0, 10)}T00:00:00Z`);
+  const offset = fetchedAt.slice(-6);
+  const offsetHour = Number(offset.slice(1, 3));
+  const offsetMinute = Number(offset.slice(4, 6));
+  const validOffset = fetchedAt.endsWith('Z') ||
+    (offsetHour <= 14 && offsetMinute < 60 && (offsetHour !== 14 || offsetMinute === 0));
+  // ponytail: weekday-only heuristic; model exchange holidays if approved.
   const weekday = new Date(today).getUTCDay();
-  // ponytail: weekdays only; add an exchange holiday calendar if approved.
   const latest = today - (weekday === 0 ? 2 : weekday === 6 ? 1 : 0) * dayMs;
-  if (age < 0 || age > 7 || source > latest) throw new Error('Invalid source date');
-  return source === latest ? '' : `Data as of ${date} (${age} ${age === 1 ? 'day' : 'days'} old)`;
+  // The source date is the publisher's local date, not a verified market session.
+  if (!validOffset || Date.parse(fetchedAt) > Date.now() || source > publicationDate ||
+      publicationDate - source > dayMs || age < -1 || age > 7) throw new Error('Invalid source date');
+  const label = source < latest || (source > latest && age > 0)
+    ? `Data as of ${date} (${age} ${age === 1 ? 'day' : 'days'} old)` : `As of: ${date}`;
+  return `${label} (publication date; market freshness unverified)`;
 }
 
 function snapshotFrom(data) {
@@ -35,9 +45,9 @@ function snapshotFrom(data) {
   const { as_of_date, fetched_at } = data;
   if (!validDate(as_of_date) || typeof fetched_at !== 'string' ||
       !validDate(fetched_at.slice(0, 10)) ||
-      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(fetched_at) ||
+      !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(fetched_at) ||
       Number.isNaN(Date.parse(fetched_at)) || !Array.isArray(data.sectors)) throw new Error('Invalid source');
-  freshness(as_of_date);
+  freshness(as_of_date, fetched_at);
   const sectors = data.sectors.filter(row => row && SECTOR_NAMES.has(row.ticker)).map(row => ({
     ticker: row.ticker, name: row.name, mfi: row.mfi, rank: row.rank,
     previous_rank: row.previous_rank ?? null, classification: row.classification
@@ -87,7 +97,7 @@ function render(snapshot) {
   byId('sector-rows').replaceChildren(rows);
   byId('leaders').textContent = snapshot.rotation.leaders.join(' · ') || '—';
   byId('laggards').textContent = snapshot.rotation.laggards.join(' · ') || '—';
-  byId('as-of').textContent = freshness(snapshot.as_of_date) || `As of: ${snapshot.as_of_date}`;
+  byId('as-of').textContent = freshness(snapshot.as_of_date, snapshot.fetched_at);
   byId('fetched-at').textContent = `Fetched: ${snapshot.fetched_at}`;
   byId('status').hidden = true;
   byId('content').hidden = false;
