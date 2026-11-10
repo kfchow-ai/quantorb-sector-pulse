@@ -1,0 +1,39 @@
+html { background: #0a1120; color-scheme: dark; }
+body {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 520px;
+  max-height: 600px;
+  overflow: hidden;
+  margin: 0;
+  background: #0e1828;
+  color: #e9f0f8;
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+main { min-height: 0; flex: 1 1 auto; overflow-y: auto; padding: 20px 20px 14px; }
+.header { display: flex; align-items: center; gap: 11px; }
+.header img { border-radius: 10px; }
+.eyebrow { margin: 0; color: #6ecbd0; font-size: 10px; font-weight: 700; letter-spacing: .18em; }
+h1 { margin: 1px 0 0; font-size: 19px; font-weight: 700; letter-spacing: -.02em; }
+.intro { display: flex; justify-content: space-between; margin: 22px 0 10px; color: #91a4b9; font-size: 10px; font-weight: 700; letter-spacing: .1em; }
+#status { margin: 16px 0; color: #bac9d8; }
+.rotation { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.rotation > div { min-width: 0; padding: 9px 10px; border: 1px solid #294055; border-radius: 7px; background: #142337; }
+.rotation-label { color: #90a7bb; font-size: 10px; font-weight: 700; letter-spacing: .09em; }
+.rotation p { overflow-wrap: anywhere; margin: 3px 0 0; color: #d9e8f2; font-size: 12px; font-weight: 600; }
+table { width: 100%; margin-top: 13px; border-collapse: collapse; text-align: left; }
+th { padding: 7px 4px; border-bottom: 1px solid #2b4054; color: #90a5b9; font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+td { padding: 4px 4px; border-bottom: 1px solid #233547; font-variant-numeric: tabular-nums; white-space: nowrap; }
+th:nth-child(1), td:nth-child(1) { width: 35px; }
+th:nth-child(3), td:nth-child(3) { text-align: right; }
+th:nth-child(4), td:nth-child(4) { padding-left: 11px; }
+th:nth-child(5), td:nth-child(5) { text-align: right; }
+.ticker { color: #eaf2f8; font-weight: 700; }
+.sector-name { display: inline; margin-left: 5px; color: #9eb1c2; font-size: 11px; font-weight: 400; }
+.flow-accumulation { color: #73d5b3; }
+.flow-distribution { color: #f4a8a1; }
+.flow-neutral, .move { color: #c0cfdb; }
+.fetched { margin: 10px 0 0; color: #9aafc0; font-size: 10px; }
+footer { flex: 0 0 auto; padding: 10px 20px 13px; border-top: 1px solid #2b4054; background: #0b1422; color: #b1c3d2; font-size: 11px; }
+footer p { margin: 2px 0; }

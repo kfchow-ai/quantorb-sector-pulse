@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QuantOrb Sector Pulse</title>
+  <link rel="stylesheet" href="popup.css">
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <main tabindex="0" aria-label="Sector snapshot, scroll for more">
+    <header class="header">
+      <img src="icons/48.png" width="40" height="40" alt="">
+      <div>
+        <p class="eyebrow">QUANTORB</p>
+        <h1>Sector Pulse</h1>
+      </div>
+    </header>
+    <div class="intro"><span>SECTOR MONEY FLOW</span><span>MFI (14)</span></div>
+    <p id="status" role="status">Loading sector data…</p>
+    <section id="content" aria-label="Sector money flow" hidden>
+      <div class="rotation">
+        <div><span class="rotation-label">LEADERS</span><p id="leaders"></p></div>
+        <div><span class="rotation-label">LAGGARDS</span><p id="laggards"></p></div>
+      </div>
+      <table>
+        <thead><tr><th scope="col">Rank</th><th scope="col">Sector</th><th scope="col">MFI</th><th scope="col">Flow</th><th scope="col">Move</th></tr></thead>
+        <tbody id="sector-rows"></tbody>
+      </table>
+      <p id="fetched-at" class="fetched"></p>
+    </section>
+  </main>
+  <footer>
+    <p id="as-of">As of: unavailable</p>
+    <p>Data: quantorb.pro · Not investment advice</p>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "QuantOrb Sector Pulse",
+  "version": "1.0.0",
+  "description": "A daily sector money-flow snapshot from quantorb.pro.",
+  "permissions": ["storage"],
+  "host_permissions": ["https://www.quantorb.pro/data/*"],
+  "icons": {
+    "16": "icons/16.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_title": "QuantOrb Sector Pulse",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/16.png",
+      "48": "icons/48.png",
+      "128": "icons/128.png"
+    }
+  }
+}
