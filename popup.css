@@ -24,7 +24,7 @@ h1 { margin: 1px 0 0; font-size: 19px; font-weight: 700; letter-spacing: -.02em;
 .rotation p { overflow-wrap: anywhere; margin: 3px 0 0; color: #d9e8f2; font-size: 12px; font-weight: 600; }
 table { width: 100%; margin-top: 13px; border-collapse: collapse; text-align: left; }
 th { padding: 7px 4px; border-bottom: 1px solid #2b4054; color: #90a5b9; font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
-td { padding: 4px 4px; border-bottom: 1px solid #233547; font-variant-numeric: tabular-nums; white-space: nowrap; }
+td { padding: 3px 4px; border-bottom: 1px solid #233547; font-variant-numeric: tabular-nums; white-space: nowrap; }
 th:nth-child(1), td:nth-child(1) { width: 35px; }
 th:nth-child(3), td:nth-child(3) { text-align: right; }
 th:nth-child(4), td:nth-child(4) { padding-left: 11px; }
@@ -34,6 +34,6 @@ th:nth-child(5), td:nth-child(5) { text-align: right; }
 .flow-accumulation { color: #73d5b3; }
 .flow-distribution { color: #f4a8a1; }
 .flow-neutral, .move { color: #c0cfdb; }
-.fetched { margin: 10px 0 0; color: #9aafc0; font-size: 10px; }
+.fetched { margin: 3px 0 0; color: #9aafc0; font-size: 10px; }
 footer { flex: 0 0 auto; padding: 10px 20px 13px; border-top: 1px solid #2b4054; background: #0b1422; color: #b1c3d2; font-size: 11px; }
 footer p { margin: 2px 0; }

@@ -20,13 +20,14 @@
     <p id="status" role="status">Loading sector data…</p>
     <section id="content" aria-label="Sector money flow" hidden>
       <div class="rotation">
-        <div><span class="rotation-label">LEADERS</span><p id="leaders"></p></div>
-        <div><span class="rotation-label">LAGGARDS</span><p id="laggards"></p></div>
+        <div><span class="rotation-label">COMPOSITE LEADERS</span><p id="leaders"></p></div>
+        <div><span class="rotation-label">COMPOSITE LAGGARDS</span><p id="laggards"></p></div>
       </div>
       <table>
-        <thead><tr><th scope="col">Rank</th><th scope="col">Sector</th><th scope="col">MFI</th><th scope="col">Flow</th><th scope="col">Move</th></tr></thead>
+        <thead><tr><th scope="col">Composite rank</th><th scope="col">Sector</th><th scope="col">MFI</th><th scope="col">Flow</th><th scope="col">Move</th></tr></thead>
         <tbody id="sector-rows"></tbody>
       </table>
+      <p id="rank-legend" class="fetched">N/A: no previous rank · —: unchanged</p>
       <p id="fetched-at" class="fetched"></p>
     </section>
   </main>

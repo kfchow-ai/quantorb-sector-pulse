@@ -14,13 +14,30 @@ const byId = id => document.getElementById(id);
 const validDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
   !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 
+function freshness(date) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit'
+  }).formatToParts(Date.now());
+  const { year, month, day } = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  const today = Date.UTC(Number(year), Number(month) - 1, Number(day));
+  const source = Date.parse(`${date}T00:00:00Z`);
+  const dayMs = 24 * 60 * 60 * 1000;
+  const age = (today - source) / dayMs;
+  const weekday = new Date(today).getUTCDay();
+  // ponytail: weekdays only; add an exchange holiday calendar if approved.
+  const latest = today - (weekday === 0 ? 2 : weekday === 6 ? 1 : 0) * dayMs;
+  if (age < 0 || age > 7 || source > latest) throw new Error('Invalid source date');
+  return source === latest ? '' : `Data as of ${date} (${age} ${age === 1 ? 'day' : 'days'} old)`;
+}
+
 function snapshotFrom(data) {
-  if (!data || data.schema_version !== 1 || data.is_fixture !== false) throw new Error('Invalid source');
+  if (!data || data.schema_version !== 1 || data.is_fixture !== false || data.mfi_period !== 14) throw new Error('Invalid source');
   const { as_of_date, fetched_at } = data;
   if (!validDate(as_of_date) || typeof fetched_at !== 'string' ||
       !validDate(fetched_at.slice(0, 10)) ||
       !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(fetched_at) ||
       Number.isNaN(Date.parse(fetched_at)) || !Array.isArray(data.sectors)) throw new Error('Invalid source');
+  freshness(as_of_date);
   const sectors = data.sectors.filter(row => row && SECTOR_NAMES.has(row.ticker)).map(row => ({
     ticker: row.ticker, name: row.name, mfi: row.mfi, rank: row.rank,
     previous_rank: row.previous_rank ?? null, classification: row.classification
@@ -39,7 +56,7 @@ function snapshotFrom(data) {
     rotation[label] = [...new Set(data.rotation[label].filter(ticker => allowed.has(ticker)))];
   }
   sectors.sort((a, b) => a.rank - b.rank);
-  return { as_of_date, fetched_at, sectors, rotation };
+  return { schema_version: data.schema_version, is_fixture: data.is_fixture, mfi_period: data.mfi_period, as_of_date, fetched_at, sectors, rotation };
 }
 
 function render(snapshot) {
@@ -62,13 +79,15 @@ function render(snapshot) {
     cell(sector.mfi.toFixed(2));
     cell(sector.classification, `flow-${sector.classification}`);
     const delta = sector.previous_rank === null ? null : sector.previous_rank - sector.rank;
-    cell(delta === null ? '—' : delta > 0 ? `up ${delta}` : delta < 0 ? `down ${Math.abs(delta)}` : '—', 'move');
+    const move = cell(delta === null ? 'N/A' : delta > 0 ? `up ${delta}` : delta < 0 ? `down ${Math.abs(delta)}` : '—', 'move');
+    if (delta === null) move.setAttribute('aria-label', 'No previous rank');
+    if (delta === 0) move.setAttribute('aria-label', 'Rank unchanged');
     rows.appendChild(tr);
   }
   byId('sector-rows').replaceChildren(rows);
   byId('leaders').textContent = snapshot.rotation.leaders.join(' · ') || '—';
   byId('laggards').textContent = snapshot.rotation.laggards.join(' · ') || '—';
-  byId('as-of').textContent = `As of: ${snapshot.as_of_date}`;
+  byId('as-of').textContent = freshness(snapshot.as_of_date) || `As of: ${snapshot.as_of_date}`;
   byId('fetched-at').textContent = `Fetched: ${snapshot.fetched_at}`;
   byId('status').hidden = true;
   byId('content').hidden = false;
@@ -76,20 +95,21 @@ function render(snapshot) {
 
 async function load() {
   try {
-    const cached = (await chrome.storage.local.get(CACHE_KEY))[CACHE_KEY];
+    let cached;
+    try { cached = (await chrome.storage.local.get(CACHE_KEY))[CACHE_KEY]; } catch { /* Cache miss. */ }
     const age = Date.now() - cached?.cachedAt;
     if (Number.isFinite(age) && age >= 0 && age < CACHE_TTL) {
       try {
-        render(snapshotFrom({ ...cached.snapshot, schema_version: 1, is_fixture: false }));
+        render(snapshotFrom(cached.snapshot));
         return;
       } catch {
         // Invalid cached data is treated as a cache miss.
       }
     }
-    const response = await fetch(DATA_URL, { cache: 'no-store', credentials: 'omit' });
+    const response = await fetch(DATA_URL, { cache: 'no-store', credentials: 'omit', redirect: 'error' });
     if (!response.ok) throw new Error('Request failed');
     const snapshot = snapshotFrom(await response.json());
-    await chrome.storage.local.set({ [CACHE_KEY]: { cachedAt: Date.now(), snapshot } });
+    try { await chrome.storage.local.set({ [CACHE_KEY]: { cachedAt: Date.now(), snapshot } }); } catch { /* Rendering does not depend on cache. */ }
     render(snapshot);
   } catch {
     byId('content').hidden = true;

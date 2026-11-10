@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -21,12 +22,14 @@ console.log('PASS manifest: MV3, one host permission, storage only, no injected 
 
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const url = 'https://www.quantorb.pro/data/daily.json';
+const sampleNow = Date.parse('2026-11-10T12:00:00Z');
 const tickers = ['XLK', 'XLE', 'XLF', 'XLI', 'XLV', 'XLY', 'XLP', 'XLB', 'XLU', 'XLRE', 'XLC'];
 const names = ['Information Technology', 'Energy', 'Financials', 'Industrials', 'Health Care',
   'Consumer Discretionary', 'Consumer Staples', 'Materials', 'Utilities', 'Real Estate', 'Communication Services'];
 const sample = {
   schema_version: 1,
   is_fixture: false,
+  mfi_period: 14,
   as_of_date: '2026-11-10',
   fetched_at: '2026-11-10T15:29:35+08:00',
   sectors: tickers.map((ticker, i) => ({
@@ -85,6 +88,241 @@ async function unavailable(page) {
   assert.match(await page.locator('footer').innerText(), /Data: quantorb\.pro · Not investment advice/);
 }
 
+async function round2Tests() {
+  const session = await isolated('round2');
+  const { context } = session;
+  context.setDefaultTimeout(5000);
+  const received = [];
+  const server = http.createServer((request, response) => {
+    received.push(request.url);
+    response.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+    response.end(JSON.stringify(sample));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const target = `http://127.0.0.1:${server.address().port}/redirect-target.json`;
+  let mode = 'valid';
+  let requests = 0;
+  let failures = 0;
+  try {
+    await context.route(url, route => {
+      requests++;
+      if (mode === 'redirect') return route.fulfill({ status: 302, headers: { Location: target } });
+      if (mode === 'network') return route.abort('failed');
+      const payload = structuredClone(sample);
+      if (mode === 'period-20') payload.mfi_period = 20;
+      if (mode === 'period-missing') delete payload.mfi_period;
+      if (mode === 'period-invalid') payload.mfi_period = '14';
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload) });
+    });
+    const page = await context.newPage();
+    await page.clock.install({ time: sampleNow });
+    const settled = async active => active.waitForFunction(() =>
+      !document.querySelector('#content').hidden || document.querySelector('#status').textContent === 'Data unavailable — check quantorb.pro',
+    null, { timeout: 15000 });
+    const check = async (name, run) => {
+      try { await run(); console.log(`PASS regression: ${name}`); }
+      catch (error) { failures++; console.error(`FAIL regression: ${name}: ${error.message}`); }
+    };
+    await page.goto(session.popup);
+    await settled(page);
+    await visible(page);
+
+    await check('composite labels and independently ordered MFI', async () => {
+      const rows = await page.locator('#sector-rows tr').allInnerTexts();
+      assert.match(rows[0], /XLK.*40\.25/);
+      assert.match(rows[10], /XLC.*50\.25/);
+      assert.match(await page.locator('thead').innerText(), /composite\s+rank/i);
+      assert.match(await page.locator('.rotation').innerText(), /composite/i);
+      assert.equal(await page.locator('#leaders').innerText(), 'XLK · XLE');
+    });
+    await check('missing and unchanged rank are distinct', async () => {
+      const cells = page.locator('#sector-rows tr td:last-child');
+      assert.equal(await cells.nth(2).innerText(), 'N/A');
+      assert.equal(await cells.nth(3).innerText(), '—');
+      assert.match(await page.locator('#rank-legend').innerText(), /N\/A.*no previous rank.*—.*unchanged/i);
+      assert.match(await cells.nth(2).getAttribute('aria-label'), /no previous rank/i);
+      assert.match(await cells.nth(3).getAttribute('aria-label'), /unchanged/i);
+    });
+    for (const bad of ['period-20', 'period-missing', 'period-invalid']) {
+      await check(`network ${bad} is unavailable`, async () => {
+        mode = bad;
+        await page.evaluate(() => chrome.storage.local.clear());
+        const before = requests;
+        await page.reload();
+        await settled(page);
+        assert.equal(await page.locator('#content').isVisible(), false);
+        assert.equal(await page.locator('#status').innerText(), 'Data unavailable — check quantorb.pro');
+        assert.equal(requests, before + 1);
+      });
+    }
+    for (const bad of ['mfi_period', 'is_fixture', 'schema_version', 'legacy']) {
+      await check(`fresh cache ${bad} is rejected and refetched`, async () => {
+        const snapshot = structuredClone(sample);
+        if (bad === 'mfi_period') snapshot.mfi_period = 20;
+        if (bad === 'is_fixture') snapshot.is_fixture = true;
+        if (bad === 'schema_version') snapshot.schema_version = 2;
+        if (bad === 'legacy') { delete snapshot.mfi_period; delete snapshot.is_fixture; delete snapshot.schema_version; }
+        snapshot.sectors[1].mfi = 99.99;
+        await page.evaluate(({ snapshot, timestamp }) => chrome.storage.local.set({ sectorPulse: { cachedAt: timestamp, snapshot } }), { snapshot, timestamp: sampleNow });
+        mode = 'valid';
+        const before = requests;
+        await page.reload();
+        await settled(page);
+        assert.equal(requests, before + 1);
+        assert.doesNotMatch(await page.locator('#sector-rows').innerText(), /99\.99/);
+        await visible(page);
+      });
+    }
+    for (const operation of ['get', 'set']) {
+      await check(`cache ${operation} rejection still renders network data`, async () => {
+        mode = 'valid';
+        await page.evaluate(() => chrome.storage.local.clear());
+        const errorPage = await context.newPage();
+        try {
+          await errorPage.addInitScript(operation => {
+            chrome.storage.local[operation] = async () => { throw new Error('storage error'); };
+          }, operation);
+          const before = requests;
+          await errorPage.goto(session.popup);
+          await settled(errorPage);
+          assert.equal(requests, before + 1);
+          assert.equal(await errorPage.locator('#content').isVisible(), true, 'valid network data must remain visible');
+          await visible(errorPage);
+          assert.match(await errorPage.locator('#as-of').innerText(), /2026-11-10/);
+        } finally { await errorPage.close(); }
+      });
+    }
+    await check('redirect sends no request to a second URL', async () => {
+      mode = 'redirect';
+      await page.evaluate(() => chrome.storage.local.clear());
+      const redirectPage = await context.newPage();
+      const outbound = [];
+      redirectPage.on('request', request => { if (/^https?:/.test(request.url())) outbound.push(request.url()); });
+      try {
+        const before = requests;
+        await redirectPage.goto(session.popup);
+        await settled(redirectPage);
+        assert.equal(requests, before + 1);
+        assert.deepEqual(outbound, [url]);
+        assert.deepEqual(received, []);
+        assert.equal(await redirectPage.locator('#content').isVisible(), false);
+        assert.equal(await redirectPage.locator('#status').innerText(), 'Data unavailable — check quantorb.pro');
+      } finally { await redirectPage.close(); }
+    });
+    await check('TTL boundary rejects cache at exactly 30 minutes', async () => {
+      mode = 'valid';
+      const frozen = sampleNow;
+      const snapshot = structuredClone(sample);
+      snapshot.sectors[1].mfi = 99.99;
+      const clockPage = await context.newPage();
+      try {
+        await clockPage.clock.setFixedTime(frozen);
+        await page.evaluate(({ snapshot, timestamp }) => chrome.storage.local.set({ sectorPulse: { cachedAt: timestamp, snapshot } }),
+          { snapshot, timestamp: frozen - 1799999 });
+        let before = requests;
+        await clockPage.goto(session.popup);
+        await settled(clockPage);
+        assert.equal(requests, before);
+        assert.match(await clockPage.locator('#sector-rows').innerText(), /99\.99/);
+        await page.evaluate(({ snapshot, timestamp }) => chrome.storage.local.set({ sectorPulse: { cachedAt: timestamp, snapshot } }),
+          { snapshot, timestamp: frozen - 1800000 });
+        before = requests;
+        await clockPage.reload();
+        await settled(clockPage);
+        assert.equal(requests, before + 1);
+        assert.doesNotMatch(await clockPage.locator('#sector-rows').innerText(), /99\.99/);
+      } finally { await clockPage.close(); }
+    });
+    assert.equal(failures, 0, `${failures} round-2 regressions failed`);
+  } finally {
+    await dispose(session);
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+
+async function freshnessTests() {
+  const session = await isolated('freshness');
+  session.context.setDefaultTimeout(5000);
+  let asOf = '2026-11-10';
+  let requests = 0;
+  try {
+    await session.context.route(url, route => {
+      requests++;
+      const payload = structuredClone(sample);
+      payload.as_of_date = asOf;
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload) });
+    });
+    const page = await session.context.newPage();
+    await page.clock.install({ time: sampleNow });
+    await page.goto(session.popup);
+    await visible(page);
+    const cases = [
+      ['weekday, same day', '2026-11-10T12:00:00Z', '2026-11-10', 'fresh'],
+      ['Saturday uses Friday', '2026-11-14T17:00:00Z', '2026-11-13', 'fresh'],
+      ['Sunday uses Friday', '2026-11-15T17:00:00Z', '2026-11-13', 'fresh'],
+      ['week-old weekday is labelled', '2026-11-17T12:00:00Z', '2026-11-10', 'Data as of 2026-11-10 (7 days old)'],
+      ['stale one day', '2026-11-11T12:00:00Z', '2026-11-10', 'Data as of 2026-11-10 (1 day old)'],
+      ['older than seven days', '2026-11-18T12:00:00Z', '2026-11-10', 'unavailable'],
+      ['future source date', '2026-11-10T12:00:00Z', '2026-11-11', 'unavailable'],
+      ['New York midnight before', '2026-11-11T04:59:00Z', '2026-11-10', 'fresh'],
+      ['New York midnight after', '2026-11-11T05:01:00Z', '2026-11-10', 'Data as of 2026-11-10 (1 day old)'],
+      ['spring clock change', '2026-03-09T03:30:00Z', '2026-03-06', 'fresh'],
+      ['autumn clock change', '2026-11-02T05:30:00Z', '2026-10-30', 'Data as of 2026-10-30 (3 days old)'],
+      ['holiday remains a weekday', '2026-12-25T17:00:00Z', '2026-12-24', 'Data as of 2026-12-24 (1 day old)']
+    ];
+    let failures = 0;
+    for (const [label, instant, date, expected] of cases) {
+      try {
+        await page.clock.setFixedTime(new Date(instant));
+        await page.evaluate(() => chrome.storage.local.clear());
+        asOf = date;
+        const before = requests;
+        await page.reload();
+        await page.waitForFunction(() => !document.querySelector('#content').hidden ||
+          document.querySelector('#status').textContent === 'Data unavailable — check quantorb.pro', null, { timeout: 15000 });
+        assert.equal(requests, before + 1);
+        if (expected === 'unavailable') {
+          await unavailable(page);
+        } else {
+          await visible(page);
+          const labelText = await page.locator('#as-of').innerText();
+          assert.match(labelText, new RegExp(date));
+          if (expected === 'fresh') assert.doesNotMatch(labelText, /days? old/i);
+          else assert.equal(labelText, expected);
+        }
+        console.log(`PASS freshness: ${label}`);
+      } catch (error) {
+        failures++;
+        console.error(`FAIL freshness: ${label}: ${error.message}`);
+      }
+    }
+    try {
+      const stale = structuredClone(sample);
+      stale.as_of_date = '2026-11-10';
+      stale.sectors[1].mfi = 99.99;
+      asOf = '2026-11-18';
+      const now = Date.parse('2026-11-18T12:00:00Z');
+      await page.clock.setFixedTime(now);
+      await page.evaluate(({ snapshot, timestamp }) => chrome.storage.local.set({ sectorPulse: { cachedAt: timestamp, snapshot } }),
+        { snapshot: stale, timestamp: now });
+      const before = requests;
+      await page.reload();
+      await page.waitForFunction(() => !document.querySelector('#content').hidden ||
+        document.querySelector('#status').textContent === 'Data unavailable — check quantorb.pro', null, { timeout: 15000 });
+      assert.equal(await page.locator('#content').isVisible(), true, 'valid new snapshot must render');
+      await visible(page);
+      assert.equal(requests, before + 1);
+      assert.doesNotMatch(await page.locator('#sector-rows').innerText(), /99\.99/);
+      assert.match(await page.locator('#as-of').innerText(), /2026-11-18/);
+      console.log('PASS freshness: current cache age cannot hide an expired source');
+    } catch (error) {
+      failures++;
+      console.error(`FAIL freshness: expired source in cache: ${error.message}`);
+    }
+    assert.equal(failures, 0, `${failures} freshness regressions failed`);
+  } finally { await dispose(session); }
+}
+
 async function mockTests() {
   const session = await isolated('mock');
   const { context } = session;
@@ -107,6 +345,7 @@ async function mockTests() {
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload) });
     });
     const page = await context.newPage();
+    await page.clock.install({ time: sampleNow });
     await page.setViewportSize({ width: 520, height: 600 });
     await page.goto(session.popup);
     await page.waitForSelector('#content:not([hidden])', { timeout: 60000 });
@@ -120,11 +359,13 @@ async function mockTests() {
       const main = document.querySelector('main');
       return { width: document.body.scrollWidth, innerWidth, height: document.documentElement.scrollHeight,
         footerBottom: bounds.bottom, tableBottom: document.querySelector('#sector-rows tr:last-child').getBoundingClientRect().bottom,
+        fetchedBottom: document.querySelector('#fetched-at').getBoundingClientRect().bottom,
         mainBottom: main.getBoundingClientRect().bottom };
     });
     assert.ok(layout.width <= 520 && layout.innerWidth === 520, JSON.stringify(layout));
     assert.ok(layout.height <= 600 && layout.footerBottom <= 600, `native popup disclosure must remain visible: ${JSON.stringify(layout)}`);
     assert.ok(layout.tableBottom <= layout.mainBottom, `all 11 rows must fit: ${JSON.stringify(layout)}`);
+    assert.ok(layout.fetchedBottom <= layout.mainBottom, `fetched timestamp must fit: ${JSON.stringify(layout)}`);
     assert.equal(await page.locator('footer').innerText().then(s => s.includes('Data: quantorb.pro · Not investment advice')), true);
     console.log('PASS native popup: all 11 rows and disclosure fit within 520x600');
     assert.equal(requests.length, 1);
@@ -136,7 +377,8 @@ async function mockTests() {
     assert.match(rows[0], /accumulation/i);
     assert.match(rows[0], /up 3/i);
     assert.match(rows[1], /down 1/i);
-    assert.match(rows[2], /—/);
+    assert.match(rows[2], /N\/A/);
+    assert.match(rows[3], /—/);
     const initialText = await page.locator('body').innerText();
     assert.doesNotMatch(initialText, /\bSPY\b|DO_NOT_RENDER_PRIVATE_MARKER/);
     assert.match(await page.locator('#leaders').innerText(), /XLK/);
@@ -144,7 +386,10 @@ async function mockTests() {
     const stored = await page.evaluate(() => chrome.storage.local.get('sectorPulse'));
     assert.ok(stored.sectorPulse);
     assert.deepEqual(Object.keys(stored.sectorPulse).sort(), ['cachedAt', 'snapshot']);
-    assert.deepEqual(Object.keys(stored.sectorPulse.snapshot).sort(), ['as_of_date', 'fetched_at', 'rotation', 'sectors']);
+    assert.deepEqual(Object.keys(stored.sectorPulse.snapshot).sort(), ['as_of_date', 'fetched_at', 'is_fixture', 'mfi_period', 'rotation', 'schema_version', 'sectors']);
+    assert.equal(stored.sectorPulse.snapshot.schema_version, 1);
+    assert.equal(stored.sectorPulse.snapshot.is_fixture, false);
+    assert.equal(stored.sectorPulse.snapshot.mfi_period, 14);
     assert.deepEqual(Object.keys(stored.sectorPulse.snapshot.sectors[0]).sort(), ['classification', 'mfi', 'name', 'previous_rank', 'rank', 'ticker']);
     assert.doesNotMatch(JSON.stringify(stored), /DO_NOT_RENDER_PRIVATE_MARKER|\bSPY\b/);
     console.log('PASS controlled render: 11 sectors, index filtered, classifications, rank movement, labels and allowlist-only cache');
@@ -154,7 +399,7 @@ async function mockTests() {
     assert.equal(requests.length, 1, 'fresh cache must avoid a fetch');
     console.log('PASS 30-minute fresh cache: reopening makes zero additional requests');
 
-    async function expire(timestamp = Date.now() - 1801000) {
+    async function expire(timestamp = sampleNow - 1801000) {
       await page.evaluate(({ snapshot, timestamp }) => chrome.storage.local.set({ sectorPulse: { cachedAt: timestamp, snapshot } }),
         { snapshot: stored.sectorPulse.snapshot, timestamp });
     }
@@ -169,7 +414,7 @@ async function mockTests() {
       assert.doesNotMatch(await page.locator('body').innerText(), /DO_NOT_RENDER_PRIVATE_MARKER|\bSPY\b/);
       console.log(`PASS unavailable state: ${bad}; expired cache not rendered; exactly one fetch`);
     }
-    await expire(Date.now() + 60000);
+    await expire(sampleNow + 60000);
     mode = 'valid';
     const beforeFuture = requests.length;
     await page.reload();
@@ -194,6 +439,7 @@ async function liveTest() {
     const data = await response.json();
     assert.equal(data.schema_version, 1);
     assert.equal(data.is_fixture, false);
+    assert.equal(data.mfi_period, 14);
     await visible(page);
     assert.deepEqual(requests, [url]);
     const expected = data.sectors.filter(row => tickers.includes(row.ticker)).sort((a, b) => a.rank - b.rank);
@@ -223,7 +469,15 @@ async function liveTest() {
 }
 
 (async () => {
-  await mockTests();
-  if (!process.argv.includes('--mock-only')) await liveTest();
+  if (process.argv.includes('--freshness-only')) {
+    await freshnessTests();
+  } else {
+    await round2Tests();
+    if (!process.argv.includes('--round2-only')) {
+      await freshnessTests();
+      await mockTests();
+      if (!process.argv.includes('--mock-only')) await liveTest();
+    }
+  }
   console.log('ALL CHECKS PASSED');
 })().catch(error => { console.error(error); process.exitCode = 1; });
