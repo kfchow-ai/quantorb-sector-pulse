@@ -38,10 +38,11 @@ const sample = {
     unapprovedField: 'DO_NOT_RENDER_PRIVATE_MARKER'
   })),
   rotation: { leaders: ['XLK', 'SPY', 'XLE'], laggards: ['XLC', 'XLRE', 'XLY'] },
-  indices: [{ ticker: 'SPY', name: 'Index' }],
+  indices: [{ ticker: 'SPY', name: 'Index', is_index: true }],
   unapprovedField: 'DO_NOT_RENDER_PRIVATE_MARKER'
 };
-sample.sectors.unshift({ ticker: 'SPY', name: 'Index' });
+sample.sectors.unshift({ ticker: 'SPY', name: 'Index', is_index: true });
+sample.sectors.push({ ...sample.sectors[1], is_index: true, mfi: 99.99 });
 
 async function isolated(label) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), `qop-${label}-`));
@@ -109,6 +110,7 @@ async function round2Tests() {
       if (mode === 'redirect') return route.fulfill({ status: 302, headers: { Location: target } });
       if (mode === 'network') return route.abort('failed');
       const payload = structuredClone(sample);
+      if (mode === 'replaced-sector') payload.sectors[1].is_index = true;
       if (mode === 'period-20') payload.mfi_period = 20;
       if (mode === 'period-missing') delete payload.mfi_period;
       if (mode === 'period-invalid') payload.mfi_period = '14';
@@ -155,12 +157,13 @@ async function round2Tests() {
         assert.equal(requests, before + 1);
       });
     }
-    for (const bad of ['mfi_period', 'is_fixture', 'schema_version', 'legacy']) {
+    for (const bad of ['mfi_period', 'is_fixture', 'schema_version', 'flagged-index', 'legacy']) {
       await check(`fresh cache ${bad} is rejected and refetched`, async () => {
         const snapshot = structuredClone(sample);
         if (bad === 'mfi_period') snapshot.mfi_period = 20;
         if (bad === 'is_fixture') snapshot.is_fixture = true;
         if (bad === 'schema_version') snapshot.schema_version = 2;
+        if (bad === 'flagged-index') snapshot.sectors[1].is_index = true;
         if (bad === 'legacy') { delete snapshot.mfi_period; delete snapshot.is_fixture; delete snapshot.schema_version; }
         snapshot.sectors[1].mfi = 99.99;
         await page.evaluate(({ snapshot, timestamp }) => chrome.storage.local.set({ sectorPulse: { cachedAt: timestamp, snapshot } }), { snapshot, timestamp: sampleNow });
@@ -173,6 +176,22 @@ async function round2Tests() {
         await visible(page);
       });
     }
+    await check('a flagged index in the fresh cache cannot replace a sector', async () => {
+      const snapshot = structuredClone(sample);
+      snapshot.sectors[1].is_index = true;
+      snapshot.sectors[1].mfi = 99.99;
+      await page.evaluate(({ snapshot, timestamp }) => chrome.storage.local.set({ sectorPulse: { cachedAt: timestamp, snapshot } }),
+        { snapshot, timestamp: sampleNow });
+      mode = 'replaced-sector';
+      const before = requests;
+      await page.reload();
+      await settled(page);
+      assert.equal(requests, before + 1);
+      await unavailable(page);
+      assert.equal(await page.locator('#sector-rows tr').count(), 0);
+      assert.doesNotMatch(await page.locator('body').innerText(), /99\.99/);
+      mode = 'valid';
+    });
     for (const operation of ['get', 'set']) {
       await check(`cache ${operation} rejection still renders network data`, async () => {
         mode = 'valid';
@@ -261,17 +280,18 @@ async function freshnessTests() {
     const cases = [
       ['weekday, later local refresh', '2026-11-10T12:00:00Z', '2026-11-10', sample.fetched_at, 'fresh'],
       ['valid UTC publication timestamp', '2026-11-10T12:00:00Z', '2026-11-10', '2026-11-10T07:29:35Z', 'fresh'],
-      ['maximal real-world positive offset', '2026-11-09T20:30:00Z', '2026-11-10', '2026-11-10T10:00:00+14:00', 'publication'],
-      ['EST post-close publisher date', '2026-11-09T21:31:00Z', '2026-11-10', '2026-11-10T05:30:00+08:00', 'publication'],
-      ['EST before New York midnight', '2026-11-10T04:59:00Z', '2026-11-10', '2026-11-10T05:30:00+08:00', 'publication'],
+      ['maximal real-world positive offset ahead of New York', '2026-11-09T20:30:00Z', '2026-11-10', '2026-11-10T10:00:00+14:00', 'unavailable'],
+      ['EST post-close next publisher date', '2026-11-09T21:31:00Z', '2026-11-10', '2026-11-10T05:30:00+08:00', 'unavailable'],
+      ['EST before New York midnight', '2026-11-10T04:59:00Z', '2026-11-10', '2026-11-10T05:30:00+08:00', 'unavailable'],
       ['EST after New York midnight', '2026-11-10T05:01:00Z', '2026-11-10', '2026-11-10T05:30:00+08:00', 'fresh'],
-      ['EDT post-close publisher date', '2026-06-01T21:31:00Z', '2026-06-02', '2026-06-02T05:30:00+08:00', 'publication'],
-      ['EDT before New York midnight', '2026-06-02T03:59:00Z', '2026-06-02', '2026-06-02T05:30:00+08:00', 'publication'],
+      ['EDT post-close next publisher date', '2026-06-01T21:31:00Z', '2026-06-02', '2026-06-02T05:30:00+08:00', 'unavailable'],
+      ['EDT before New York midnight', '2026-06-02T03:59:00Z', '2026-06-02', '2026-06-02T05:30:00+08:00', 'unavailable'],
       ['EDT after New York midnight', '2026-06-02T04:01:00Z', '2026-06-02', '2026-06-02T05:30:00+08:00', 'fresh'],
-      ['Friday close, Saturday publisher date', '2026-11-13T21:31:00Z', '2026-11-14', '2026-11-14T05:30:00+08:00', 'publication'],
-      ['EDT Friday close, Saturday publisher date', '2026-06-05T21:31:00Z', '2026-06-06', '2026-06-06T05:30:00+08:00', 'publication'],
-      ['Saturday after New York midnight', '2026-11-14T05:01:00Z', '2026-11-14', '2026-11-14T05:30:00+08:00', 'publication'],
-      ['Saturday publication on Sunday', '2026-11-15T17:00:00Z', '2026-11-14', '2026-11-14T05:30:00+08:00', 'Data as of 2026-11-14 (1 day old)'],
+      ['Friday close, Saturday publisher date ahead of New York', '2026-11-13T21:31:00Z', '2026-11-14', '2026-11-14T05:30:00+08:00', 'unavailable'],
+      ['EDT Friday close, Saturday publisher date ahead of New York', '2026-06-05T21:31:00Z', '2026-06-06', '2026-06-06T05:30:00+08:00', 'unavailable'],
+      ['Saturday publication on Saturday is not Friday', '2026-11-14T17:00:00Z', '2026-11-14', '2026-11-14T05:30:00+08:00', 'Data as of 2026-11-14 (0 days old)'],
+      ['Saturday publication on Sunday is not Friday', '2026-11-15T17:00:00Z', '2026-11-14', '2026-11-14T05:30:00+08:00', 'Data as of 2026-11-14 (1 day old)'],
+      ['Sunday publication on Sunday is not Friday', '2026-11-15T17:00:00Z', '2026-11-15', '2026-11-15T05:30:00+08:00', 'Data as of 2026-11-15 (0 days old)'],
       ['Saturday publication on Monday', '2026-11-16T12:00:00Z', '2026-11-14', '2026-11-14T05:30:00+08:00', 'Data as of 2026-11-14 (2 days old)'],
       ['Saturday uses Friday', '2026-11-14T17:00:00Z', '2026-11-13', '2026-11-13T05:30:00+08:00', 'fresh'],
       ['Sunday uses Friday', '2026-11-15T17:00:00Z', '2026-11-13', '2026-11-13T05:30:00+08:00', 'fresh'],
@@ -315,7 +335,7 @@ async function freshnessTests() {
           assert.equal(await page.locator('#content').isVisible(), true, `${label}: valid publication should render`);
           await visible(page);
           const labelText = await page.locator('#as-of').innerText();
-          const prefix = expected === 'fresh' || expected === 'publication' ? `As of: ${date}` : expected;
+          const prefix = expected === 'fresh' ? `As of: ${date}` : expected;
           assert.equal(labelText, `${prefix} (publication date; market freshness unverified)`);
           assert.equal(await page.locator('#fetched-at').innerText(), `Fetched: ${fetched}`);
         }
@@ -357,17 +377,19 @@ async function freshnessTests() {
       await page.clock.setFixedTime(now);
       await page.evaluate(({ snapshot, timestamp }) => chrome.storage.local.set({ sectorPulse: { cachedAt: timestamp, snapshot } }),
         { snapshot, timestamp: now });
+      asOf = '2026-11-10';
+      fetchedAt = '2026-11-10T05:30:00+08:00';
       const before = requests;
       await page.reload();
       await page.waitForFunction(() => !document.querySelector('#content').hidden ||
         document.querySelector('#status').textContent === 'Data unavailable — check quantorb.pro', null, { timeout: 15000 });
-      assert.equal(requests, before, 'valid publication cache must not refetch');
-      await visible(page);
-      assert.equal(await page.locator('#as-of').innerText(), 'As of: 2026-11-10 (publication date; market freshness unverified)');
-      console.log('PASS freshness: post-close publication survives fresh cache revalidation');
+      assert.equal(requests, before + 1, 'next-date cache must be revalidated by one request');
+      await unavailable(page);
+      assert.equal(await page.locator('#sector-rows tr').count(), 0);
+      console.log('PASS freshness: next-date cached publication is not rendered');
     } catch (error) {
       failures++;
-      console.error(`FAIL freshness: post-close publication cache: ${error.message}`);
+      console.error(`FAIL freshness: next-date cache: ${error.message}`);
     }
     try {
       const stale = structuredClone(sample);
@@ -413,7 +435,8 @@ async function mockTests() {
       if (mode === 'missing-date') delete payload.as_of_date;
       if (mode === 'invalid-date') payload.as_of_date = '2026-02-30';
       if (mode === 'invalid-fetched') payload.fetched_at = '2026-02-30T15:29:35+08:00';
-      if (mode === 'missing-sector') payload.sectors.pop();
+      if (mode === 'missing-sector') payload.sectors.splice(2, 1);
+      if (mode === 'index-replaces-sector') payload.sectors[1].is_index = true;
       if (mode === 'markup') payload.sectors[1].name = '<img src=x onerror="globalThis.injected=1">';
       if (mode === 'banned-copy') payload.sectors[1].name = '\u0041I';
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload) });
@@ -428,6 +451,7 @@ async function mockTests() {
     });
     console.log('PASS effective permissions: storage + https://www.quantorb.pro/* (host-wide)');
     assert.equal((await page.locator('#sector-rows tr').count()), 11);
+    assert.doesNotMatch(await page.locator('#sector-rows').innerText(), /99\.99/, 'flagged duplicate index must be discarded');
     const layout = await page.evaluate(() => {
       const bounds = document.querySelector('footer').getBoundingClientRect();
       const main = document.querySelector('main');
@@ -477,7 +501,7 @@ async function mockTests() {
       await page.evaluate(({ snapshot, timestamp }) => chrome.storage.local.set({ sectorPulse: { cachedAt: timestamp, snapshot } }),
         { snapshot: stored.sectorPulse.snapshot, timestamp });
     }
-    for (const bad of ['network', 'http', 'fixture', 'schema', 'missing-date', 'invalid-date', 'invalid-fetched', 'missing-sector', 'markup', 'banned-copy']) {
+    for (const bad of ['network', 'http', 'fixture', 'schema', 'missing-date', 'invalid-date', 'invalid-fetched', 'missing-sector', 'index-replaces-sector', 'markup', 'banned-copy']) {
       await expire();
       mode = bad;
       const before = requests.length;

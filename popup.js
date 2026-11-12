@@ -32,10 +32,11 @@ function freshness(date, fetchedAt) {
   // ponytail: weekday-only heuristic; model exchange holidays if approved.
   const weekday = new Date(today).getUTCDay();
   const latest = today - (weekday === 0 ? 2 : weekday === 6 ? 1 : 0) * dayMs;
+  // Strict NY-date policy may reject the HKT post-close publish until NY midnight.
   // The source date is the publisher's local date, not a verified market session.
   if (!validOffset || Date.parse(fetchedAt) > Date.now() || source > publicationDate ||
-      publicationDate - source > dayMs || age < -1 || age > 7) throw new Error('Invalid source date');
-  const label = source < latest || (source > latest && age > 0)
+      publicationDate - source > dayMs || age < 0 || age > 7) throw new Error('Invalid source date');
+  const label = source !== latest
     ? `Data as of ${date} (${age} ${age === 1 ? 'day' : 'days'} old)` : `As of: ${date}`;
   return `${label} (publication date; market freshness unverified)`;
 }
@@ -48,7 +49,7 @@ function snapshotFrom(data) {
       !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(fetched_at) ||
       Number.isNaN(Date.parse(fetched_at)) || !Array.isArray(data.sectors)) throw new Error('Invalid source');
   freshness(as_of_date, fetched_at);
-  const sectors = data.sectors.filter(row => row && SECTOR_NAMES.has(row.ticker)).map(row => ({
+  const sectors = data.sectors.filter(row => row && row.is_index !== true && SECTOR_NAMES.has(row.ticker)).map(row => ({
     ticker: row.ticker, name: row.name, mfi: row.mfi, rank: row.rank,
     previous_rank: row.previous_rank ?? null, classification: row.classification
   }));
