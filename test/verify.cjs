@@ -102,6 +102,7 @@ async function round2Tests() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const target = `http://127.0.0.1:${server.address().port}/redirect-target.json`;
   let mode = 'valid';
+  let poison = null;
   let requests = 0;
   let failures = 0;
   try {
@@ -110,6 +111,7 @@ async function round2Tests() {
       if (mode === 'redirect') return route.fulfill({ status: 302, headers: { Location: target } });
       if (mode === 'network') return route.abort('failed');
       const payload = structuredClone(sample);
+      if (mode === 'poison' && poison) poison(payload);
       if (mode === 'replaced-sector') payload.sectors[1].is_index = true;
       if (mode === 'period-20') payload.mfi_period = 20;
       if (mode === 'period-missing') delete payload.mfi_period;
@@ -136,6 +138,7 @@ async function round2Tests() {
       assert.match(await page.locator('thead').innerText(), /composite\s+rank/i);
       assert.match(await page.locator('.rotation').innerText(), /composite/i);
       assert.equal(await page.locator('#leaders').innerText(), 'XLK · XLE');
+      assert.equal(await page.locator('#laggards').innerText(), 'XLC · XLRE · XLY');
     });
     await check('missing and unchanged rank are distinct', async () => {
       const cells = page.locator('#sector-rows tr td:last-child');
@@ -157,6 +160,48 @@ async function round2Tests() {
         assert.equal(requests, before + 1);
       });
     }
+    // Table-driven poisoned payloads for the snapshotFrom validation branches
+    // (R2 LOW finding #3): each mutation hits one branch; every case must land
+    // in the unavailable state. Non-array rotation values exercise the
+    // !Array.isArray branch; entries inside a rotation array that are not
+    // approved tickers are silently dropped by design (indices like SPY), so
+    // they are not unavailable cases.
+    const poisonings = [
+      ['duplicate tickers', payload => {
+        const xlf = payload.sectors.find(row => row.ticker === 'XLF');
+        const xli = payload.sectors.find(row => row.ticker === 'XLI');
+        xlf.rank = xli.rank;
+        xli.rank = 3;
+        xli.ticker = 'XLE';
+        xli.name = 'Energy';
+      }],
+      ['duplicate ranks', payload => { payload.sectors.find(row => row.ticker === 'XLF').rank = 1; }],
+      ['mfi above range', payload => { payload.sectors.find(row => row.ticker === 'XLU').mfi = 100.5; }],
+      ['mfi below range', payload => { payload.sectors.find(row => row.ticker === 'XLU').mfi = -0.5; }],
+      ['invalid classification', payload => { payload.sectors.find(row => row.ticker === 'XLV').classification = 'staking'; }],
+      ['classification case mismatch', payload => { payload.sectors.find(row => row.ticker === 'XLV').classification = 'Accumulation'; }],
+      ['previous_rank above range', payload => { payload.sectors.find(row => row.ticker === 'XLP').previous_rank = 12; }],
+      ['previous_rank below range', payload => { payload.sectors.find(row => row.ticker === 'XLP').previous_rank = 0; }],
+      ['rotation leaders is a string', payload => { payload.rotation.leaders = 'XLK, XLE'; }],
+      ['rotation leaders is a number', payload => { payload.rotation.leaders = 42; }],
+      ['rotation label missing', payload => { delete payload.rotation.laggards; }],
+      ['rotation is not an object', payload => { payload.rotation = 'garbage'; }]
+    ];
+    for (const [name, mutate] of poisonings) {
+      await check(`network poisoned payload: ${name} is unavailable`, async () => {
+        mode = 'poison';
+        poison = mutate;
+        await page.evaluate(() => chrome.storage.local.clear());
+        const before = requests;
+        await page.reload();
+        await settled(page);
+        assert.equal(requests, before + 1);
+        assert.equal(await page.locator('#content').isVisible(), false);
+        assert.equal(await page.locator('#status').innerText(), 'Data unavailable — check quantorb.pro');
+      });
+    }
+    poison = null;
+    mode = 'valid';
     for (const bad of ['mfi_period', 'is_fixture', 'schema_version', 'flagged-index', 'legacy']) {
       await check(`fresh cache ${bad} is rejected and refetched`, async () => {
         const snapshot = structuredClone(sample);
@@ -280,15 +325,20 @@ async function freshnessTests() {
     const cases = [
       ['weekday, later local refresh', '2026-11-10T12:00:00Z', '2026-11-10', sample.fetched_at, 'fresh'],
       ['valid UTC publication timestamp', '2026-11-10T12:00:00Z', '2026-11-10', '2026-11-10T07:29:35Z', 'fresh'],
-      ['maximal real-world positive offset ahead of New York', '2026-11-09T20:30:00Z', '2026-11-10', '2026-11-10T10:00:00+14:00', 'unavailable'],
-      ['EST post-close next publisher date', '2026-11-09T21:31:00Z', '2026-11-10', '2026-11-10T05:30:00+08:00', 'unavailable'],
-      ['EST before New York midnight', '2026-11-10T04:59:00Z', '2026-11-10', '2026-11-10T05:30:00+08:00', 'unavailable'],
+      // 2026-11-12 owner ruling (H1): the publisher stamps as_of_date with the HKT
+      // publication date, so during the HK morning the freshest valid payload is one
+      // day ahead of the New York date (age === -1). A publisher-same-day stamp
+      // (as_of_date === fetched_at's own date) is the just-completed US session and
+      // renders FRESH; every other future-dated shape still throws.
+      ['maximal real-world positive offset ahead of New York', '2026-11-09T20:30:00Z', '2026-11-10', '2026-11-10T10:00:00+14:00', 'fresh'],
+      ['EST post-close next publisher date', '2026-11-09T21:31:00Z', '2026-11-10', '2026-11-10T05:30:00+08:00', 'fresh'],
+      ['EST before New York midnight', '2026-11-10T04:59:00Z', '2026-11-10', '2026-11-10T05:30:00+08:00', 'fresh'],
       ['EST after New York midnight', '2026-11-10T05:01:00Z', '2026-11-10', '2026-11-10T05:30:00+08:00', 'fresh'],
-      ['EDT post-close next publisher date', '2026-06-01T21:31:00Z', '2026-06-02', '2026-06-02T05:30:00+08:00', 'unavailable'],
-      ['EDT before New York midnight', '2026-06-02T03:59:00Z', '2026-06-02', '2026-06-02T05:30:00+08:00', 'unavailable'],
+      ['EDT post-close next publisher date', '2026-06-01T21:31:00Z', '2026-06-02', '2026-06-02T05:30:00+08:00', 'fresh'],
+      ['EDT before New York midnight', '2026-06-02T03:59:00Z', '2026-06-02', '2026-06-02T05:30:00+08:00', 'fresh'],
       ['EDT after New York midnight', '2026-06-02T04:01:00Z', '2026-06-02', '2026-06-02T05:30:00+08:00', 'fresh'],
-      ['Friday close, Saturday publisher date ahead of New York', '2026-11-13T21:31:00Z', '2026-11-14', '2026-11-14T05:30:00+08:00', 'unavailable'],
-      ['EDT Friday close, Saturday publisher date ahead of New York', '2026-06-05T21:31:00Z', '2026-06-06', '2026-06-06T05:30:00+08:00', 'unavailable'],
+      ['Friday close, Saturday publisher date ahead of New York', '2026-11-13T21:31:00Z', '2026-11-14', '2026-11-14T05:30:00+08:00', 'fresh'],
+      ['EDT Friday close, Saturday publisher date ahead of New York', '2026-06-05T21:31:00Z', '2026-06-06', '2026-06-06T05:30:00+08:00', 'fresh'],
       ['Saturday publication on Saturday is not Friday', '2026-11-14T17:00:00Z', '2026-11-14', '2026-11-14T05:30:00+08:00', 'Data as of 2026-11-14 (0 days old)'],
       ['Saturday publication on Sunday is not Friday', '2026-11-15T17:00:00Z', '2026-11-14', '2026-11-14T05:30:00+08:00', 'Data as of 2026-11-14 (1 day old)'],
       ['Sunday publication on Sunday is not Friday', '2026-11-15T17:00:00Z', '2026-11-15', '2026-11-15T05:30:00+08:00', 'Data as of 2026-11-15 (0 days old)'],
@@ -314,7 +364,15 @@ async function freshnessTests() {
       ['New York midnight after', '2026-11-11T05:01:00Z', '2026-11-10', sample.fetched_at, 'Data as of 2026-11-10 (1 day old)'],
       ['spring clock change', '2026-03-09T03:30:00Z', '2026-03-06', '2026-03-06T05:30:00+08:00', 'fresh'],
       ['autumn clock change', '2026-11-02T05:30:00Z', '2026-10-30', '2026-10-30T05:30:00+08:00', 'Data as of 2026-10-30 (3 days old)'],
-      ['holiday remains a weekday', '2026-12-25T17:00:00Z', '2026-12-24', '2026-12-24T05:30:00+08:00', 'Data as of 2026-12-24 (1 day old)']
+      ['holiday remains a weekday', '2026-12-25T17:00:00Z', '2026-12-24', '2026-12-24T05:30:00+08:00', 'Data as of 2026-12-24 (1 day old)'],
+      // 2026-11-12 ruling boundary cases: the clamp accepts ONLY age === -1 with a
+      // publisher-same-day stamp; weekend and seven-day boundaries are unchanged.
+      ['publisher-same-day stamp renders fresh at 06:00 HKT (live payload shape)', '2026-11-11T22:00:00Z', '2026-11-12', '2026-11-12T05:30:30+08:00', 'fresh'],
+      ['publisher-same-day stamp renders fresh at 12:00 HKT', '2026-11-12T04:00:00Z', '2026-11-12', '2026-11-12T05:30:30+08:00', 'fresh'],
+      ['as_of one day ahead of the fetched date still throws', '2026-11-09T22:00:00Z', '2026-11-10', '2026-11-09T05:30:00+08:00', 'unavailable'],
+      ['two days ahead of New York still throws', '2026-11-09T22:00:00Z', '2026-11-11', '2026-11-11T05:30:00+08:00', 'unavailable'],
+      ['Monday after a Friday as_of keeps the stale badge', '2026-11-16T12:00:00Z', '2026-11-13', '2026-11-13T05:30:00+08:00', 'Data as of 2026-11-13 (3 days old)'],
+      ['eight days old stays unavailable across the weekend', '2026-11-22T17:00:00Z', '2026-11-14', '2026-11-14T05:30:00+08:00', 'unavailable']
     ];
     let failures = 0;
     for (const [label, instant, date, fetched, expected] of cases) {
@@ -370,26 +428,30 @@ async function freshnessTests() {
       console.error(`FAIL layout: publication disclosure: ${error.message}`);
     }
     try {
+      // 2026-11-12 ruling: a publisher-same-day stamp (as_of === fetched_at's own
+      // date) is now FRESH, so the cache-revalidation invariant is pinned on the
+      // still-invalid shape — as_of one day ahead of the fetched date (age === -1
+      // without same-day publication), which must still throw.
       const snapshot = structuredClone(sample);
-      snapshot.as_of_date = '2026-11-10';
+      snapshot.as_of_date = '2026-11-11';
       snapshot.fetched_at = '2026-11-10T05:30:00+08:00';
       const now = Date.parse('2026-11-09T21:31:00Z');
       await page.clock.setFixedTime(now);
       await page.evaluate(({ snapshot, timestamp }) => chrome.storage.local.set({ sectorPulse: { cachedAt: timestamp, snapshot } }),
         { snapshot, timestamp: now });
-      asOf = '2026-11-10';
+      asOf = '2026-11-11';
       fetchedAt = '2026-11-10T05:30:00+08:00';
       const before = requests;
       await page.reload();
       await page.waitForFunction(() => !document.querySelector('#content').hidden ||
         document.querySelector('#status').textContent === 'Data unavailable — check quantorb.pro', null, { timeout: 15000 });
-      assert.equal(requests, before + 1, 'next-date cache must be revalidated by one request');
+      assert.equal(requests, before + 1, 'invalid next-date cache must be revalidated by one request');
       await unavailable(page);
       assert.equal(await page.locator('#sector-rows tr').count(), 0);
-      console.log('PASS freshness: next-date cached publication is not rendered');
+      console.log('PASS freshness: publisher-ahead cache without same-day stamp is revalidated and not rendered');
     } catch (error) {
       failures++;
-      console.error(`FAIL freshness: next-date cache: ${error.message}`);
+      console.error(`FAIL freshness: publisher-ahead cache: ${error.message}`);
     }
     try {
       const stale = structuredClone(sample);

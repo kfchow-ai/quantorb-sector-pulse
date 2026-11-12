@@ -32,12 +32,17 @@ function freshness(date, fetchedAt) {
   // ponytail: weekday-only heuristic; model exchange holidays if approved.
   const weekday = new Date(today).getUTCDay();
   const latest = today - (weekday === 0 ? 2 : weekday === 6 ? 1 : 0) * dayMs;
-  // Strict NY-date policy may reject the HKT post-close publish until NY midnight.
-  // The source date is the publisher's local date, not a verified market session.
+  // Publisher convention (verified 2026-11-12): as_of_date is stamped with the HKT
+  // publication date, one day ahead of the completed US session during HK morning.
+  // Accept exactly that case (age === -1 with as_of == fetched_at's own date) as the
+  // just-completed session; every other future-dated payload still throws.
+  const publisherDated = publicationDate === source;
   if (!validOffset || Date.parse(fetchedAt) > Date.now() || source > publicationDate ||
-      publicationDate - source > dayMs || age < 0 || age > 7) throw new Error('Invalid source date');
-  const label = source !== latest
-    ? `Data as of ${date} (${age} ${age === 1 ? 'day' : 'days'} old)` : `As of: ${date}`;
+      publicationDate - source > dayMs ||
+      (age < 0 && !(age === -1 && publisherDated)) || age > 7) throw new Error('Invalid source date');
+  const fresh = source === latest || (publisherDated && age === -1);
+  const label = fresh
+    ? `As of: ${date}` : `Data as of ${date} (${age} ${age === 1 ? 'day' : 'days'} old)`;
   return `${label} (publication date; market freshness unverified)`;
 }
 
