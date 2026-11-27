@@ -12,6 +12,11 @@ body {
   font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 main { min-height: 0; flex: 1 1 auto; overflow-y: auto; padding: 20px 20px 14px; }
+/* Every link is opt-in visible: no underlines at rest, underline on hover/focus, and the
+   inherited colour keeps the dark palette intact. */
+a { color: inherit; text-decoration: none; }
+a:hover, a:focus-visible { text-decoration: underline; text-underline-offset: 2px; }
+.brand { display: flex; align-items: center; gap: 11px; }
 .header { display: flex; align-items: center; gap: 11px; }
 .header img { border-radius: 10px; }
 .eyebrow { margin: 0; color: #6ecbd0; font-size: 10px; font-weight: 700; letter-spacing: .18em; }
@@ -30,6 +35,14 @@ th:nth-child(3), td:nth-child(3) { text-align: right; }
 th:nth-child(4), td:nth-child(4) { padding-left: 11px; }
 th:nth-child(5), td:nth-child(5) { text-align: right; }
 .ticker { color: #eaf2f8; font-weight: 700; }
+.ticker-link { color: #eaf2f8; font-weight: 700; }
+.sector-row { cursor: pointer; }
+.sector-row:hover td { background: #16273c; }
+.sector-row:focus-within td { background: #16273c; }
+.rotation-link { color: #d9e8f2; }
+.footer-links a { color: #9fd7e6; }
+.explore { margin: 5px 0 0; color: #9fd7e6; font-size: 10px; }
+.explore span { color: #5f7387; }
 .sector-name { display: inline; margin-left: 5px; color: #9eb1c2; font-size: 11px; font-weight: 400; }
 .flow-accumulation { color: #73d5b3; }
 .flow-distribution { color: #f4a8a1; }

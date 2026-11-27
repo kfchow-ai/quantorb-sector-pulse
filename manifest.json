@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "QuantOrb Sector Pulse",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "A daily sector money-flow snapshot from quantorb.pro.",
   "permissions": ["storage"],
   "host_permissions": ["https://www.quantorb.pro/data/*"],

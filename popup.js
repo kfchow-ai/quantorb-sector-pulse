@@ -1,6 +1,7 @@
 'use strict';
 
 const DATA_URL = 'https://www.quantorb.pro/data/daily.json';
+const SITE = 'https://www.quantorb.pro';
 const CACHE_KEY = 'sectorPulse';
 const CACHE_TTL = 30 * 60 * 1000;
 const SECTOR_NAMES = new Map([
@@ -11,6 +12,20 @@ const SECTOR_NAMES = new Map([
 ]);
 const CLASSIFICATIONS = new Set(['accumulation', 'distribution', 'neutral']);
 const byId = id => document.getElementById(id);
+const slugify = value => String(value).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+const entityUrl = ticker => `${SITE}/entity/${ticker.toLowerCase()}/`;
+const industryUrl = (ticker, name) => `${SITE}/industries/${ticker.toLowerCase()}-${slugify(name)}/`;
+// Every outbound link opens in a new tab so the popup never navigates away from the extension.
+function anchor(href, text, className, title) {
+  const link = document.createElement('a');
+  link.href = href;
+  link.textContent = text;
+  link.className = className;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.title = title;
+  return link;
+}
 const validDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
   !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 
@@ -75,6 +90,16 @@ function snapshotFrom(data) {
   return { schema_version: data.schema_version, is_fixture: data.is_fixture, mfi_period: data.mfi_period, as_of_date, fetched_at, sectors, rotation };
 }
 
+function fillRotation(el, tickers) {
+  el.replaceChildren();
+  if (!tickers.length) { el.textContent = '—'; return; }
+  for (const [index, ticker] of tickers.entries()) {
+    if (index > 0) el.appendChild(document.createTextNode(' · '));
+    el.appendChild(anchor(industryUrl(ticker, SECTOR_NAMES.get(ticker)), ticker, 'rotation-link',
+      `${SECTOR_NAMES.get(ticker)} sector page`));
+  }
+}
+
 function render(snapshot) {
   const rows = document.createDocumentFragment();
   for (const sector of snapshot.sectors) {
@@ -87,22 +112,28 @@ function render(snapshot) {
       return td;
     };
     cell(String(sector.rank));
-    const name = cell(sector.ticker, 'ticker');
-    const detail = document.createElement('span');
-    detail.className = 'sector-name';
-    detail.textContent = sector.name;
-    name.appendChild(detail);
+    const name = cell('', 'ticker');
+    name.appendChild(anchor(entityUrl(sector.ticker), sector.ticker, 'ticker-link', `${sector.ticker} on QuantOrb`));
+    name.appendChild(anchor(industryUrl(sector.ticker, sector.name), sector.name, 'sector-name', `${sector.name} sector page`));
     cell(sector.mfi.toFixed(2));
     cell(sector.classification, `flow-${sector.classification}`);
     const delta = sector.previous_rank === null ? null : sector.previous_rank - sector.rank;
     const move = cell(delta === null ? 'N/A' : delta > 0 ? `up ${delta}` : delta < 0 ? `down ${Math.abs(delta)}` : '—', 'move');
     if (delta === null) move.setAttribute('aria-label', 'No previous rank');
     if (delta === 0) move.setAttribute('aria-label', 'Rank unchanged');
+    // Clicking anywhere on the row opens that sector's page; the anchors above stay the
+    // keyboard-accessible targets, so a click on one of them is never intercepted.
+    const rowUrl = industryUrl(sector.ticker, sector.name);
+    tr.className = 'sector-row';
+    tr.addEventListener('click', event => {
+      if (event.target.closest('a')) return;
+      window.open(rowUrl, '_blank', 'noopener');
+    });
     rows.appendChild(tr);
   }
   byId('sector-rows').replaceChildren(rows);
-  byId('leaders').textContent = snapshot.rotation.leaders.join(' · ') || '—';
-  byId('laggards').textContent = snapshot.rotation.laggards.join(' · ') || '—';
+  fillRotation(byId('leaders'), snapshot.rotation.leaders);
+  fillRotation(byId('laggards'), snapshot.rotation.laggards);
   byId('as-of').textContent = freshness(snapshot.as_of_date, snapshot.fetched_at);
   byId('fetched-at').textContent = `Fetched: ${snapshot.fetched_at}`;
   byId('status').hidden = true;

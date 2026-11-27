@@ -10,11 +10,13 @@
 <body>
   <main tabindex="0" aria-label="Sector snapshot, scroll for more">
     <header class="header">
-      <img src="icons/48.png" width="40" height="40" alt="">
-      <div>
-        <p class="eyebrow">QUANTORB</p>
-        <h1>Sector Pulse</h1>
-      </div>
+      <a class="brand" href="https://www.quantorb.pro/" target="_blank" rel="noopener noreferrer" title="Open quantorb.pro">
+        <img src="icons/48.png" width="40" height="40" alt="">
+        <span>
+          <span class="eyebrow">QUANTORB</span>
+          <h1>Sector Pulse</h1>
+        </span>
+      </a>
     </header>
     <div class="intro"><span>SECTOR MONEY FLOW</span><span>MFI (14)</span></div>
     <p id="status" role="status">Loading sector data…</p>
@@ -29,11 +31,18 @@
       </table>
       <p id="rank-legend" class="fetched">N/A: no previous rank · —: unchanged</p>
       <p id="fetched-at" class="fetched"></p>
+      <p class="explore">
+        <a href="https://www.quantorb.pro/rankings/" target="_blank" rel="noopener noreferrer">Sector rankings</a>
+        <span aria-hidden="true">·</span>
+        <a href="https://www.quantorb.pro/flowproof/" target="_blank" rel="noopener noreferrer">How FlowProof works</a>
+        <span aria-hidden="true">·</span>
+        <a href="https://www.quantorb.pro/" target="_blank" rel="noopener noreferrer">All sector pages</a>
+      </p>
     </section>
   </main>
   <footer>
     <p id="as-of">As of: unavailable</p>
-    <p>Data: quantorb.pro · Not investment advice</p>
+    <p><a href="https://www.quantorb.pro/" target="_blank" rel="noopener noreferrer">Data: quantorb.pro</a> · Not investment advice</p>
   </footer>
 </body>
 </html>
